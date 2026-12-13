@@ -148,7 +148,7 @@ function rendre() {
       ${onglet("stock", "Stock", icStock)}
       ${onglet("racheter", "À racheter", icAlerte, nbAlertes)}
       ${onglet("recettes", "Recettes", icRecette)}
-      ${onglet("drive", "Drive", icPanier)}
+      ${onglet("drive", "Semaine", icPanier)}
       ${onglet("reglages", "Réglages", icReglages)}
     </nav>
 `;
@@ -243,7 +243,7 @@ function etatDrive() {
     try { S.drive = JSON.parse(localStorage.getItem(CLE_DRIVE)); } catch { S.drive = null; }
     if (!S.drive || !S.drive.params) S.drive = nouveauDrive();
   }
-  S.drive.forces ??= []; S.drive.ajouts ??= {};
+  S.drive.forces ??= []; S.drive.ajouts ??= {}; S.drive.params.mode ??= "magasin";
   for (const id of Object.keys(S.drive.ajouts)) if (S.produits.length && !S.produits.some((p) => p.id === id)) delete S.drive.ajouts[id];
   // Retire les recettes supprimées entre-temps
   const ids = new Set(S.recettes.map((r) => r.id));
@@ -252,7 +252,7 @@ function etatDrive() {
 }
 function nouveauDrive() {
   const f = S.foyer || {};
-  return { etape: 1, params: { personnes: f.nb_personnes || 2, repas: 5, budget: +f.budget_drive || 50, refuses: (f.aliments_refuses || []).join(", "), envies: "", sansVege: true, gamelles: 0 },
+  return { etape: 1, params: { personnes: f.nb_personnes || 2, repas: 5, budget: +f.budget_drive || 50, refuses: (f.aliments_refuses || []).join(", "), envies: "", sansVege: true, gamelles: 0, mode: "magasin" },
     selection: [], vus: [], decoches: [], forces: [], ajouts: {}, texte: "" };
 }
 function sauverDrive() { try { localStorage.setItem(CLE_DRIVE, JSON.stringify(S.drive)); } catch {} }
@@ -443,7 +443,8 @@ function lancerSelection(fd) {
   const D = etatDrive();
   D.params = { personnes: +fd.get("personnes") || 2, repas: Math.max(0, +fd.get("repas") || 0), budget: +fd.get("budget") || 50,
     gamelles: Math.max(0, +fd.get("gamelles") || 0),
-    refuses: fd.get("refuses").trim(), envies: fd.get("envies").trim(), sansVege: fd.get("sansVege") === "on" };
+    refuses: fd.get("refuses").trim(), envies: fd.get("envies").trim(), sansVege: fd.get("sansVege") === "on",
+    mode: fd.get("mode") === "drive" ? "drive" : "magasin" };
   // Garde les aliments refusés pour la prochaine fois, sur les deux téléphones
   const liste = D.params.refuses.split(",").map((x) => x.trim()).filter(Boolean);
   if (liste.join(",") !== (S.foyer.aliments_refuses || []).join(",")) S.store.updateFoyer({ aliments_refuses: liste }).then((f) => (S.foyer = f)).catch(() => {});
@@ -489,8 +490,15 @@ function actionDrive(action, i) {
     if (!e.tient) toast("Ce repas fait dépasser le budget");
   } else if (action === "etape") { D.etape = +i; sauverDrive(); rendre(); scrollTo(0, 0); }
   else if (action === "valider") {
-    D.texte = texteDrive(D); D.etape = 4; sauverDrive(); rendre(); scrollTo(0, 0);
-    copier(D.texte, "Demande copiée : colle-la dans Claude");
+    D.texte = texteDrive(D); D.etape = 4;
+    if (D.params.mode === "magasin") {
+      D.liste = construireListe(D); D.panier = [];
+      sauverDrive(); rendre(); scrollTo(0, 0);
+      toast("Liste prête, aussi visible sur l'autre téléphone");
+    } else {
+      sauverDrive(); rendre(); scrollTo(0, 0);
+      copier(D.texte, "Demande copiée : colle-la dans Claude");
+    }
     enregistrerDrive(D);
   } else if (action === "copier") copier(D.texte, "Demande copiée");
   else if (action === "nouveau") { const params = D.params; S.drive = { ...nouveauDrive(), params }; sauverDrive(); rendre(); scrollTo(0, 0); }
@@ -596,18 +604,19 @@ function articlesARanger(D) {
   const depuisIngredient = (a, q) => {
     const p = produitPour(a.ing);
     const conv = p ? convertir(q, a.unite, p.unite) : null;
-    return p && conv != null ? { nom: p.nom, quantite: +conv.toFixed(2), unite: p.unite, produit_id: p.id }
-      : { nom: a.nom, quantite: q, unite: a.unite, produit_id: null };
+    return p && conv != null ? { cle: a.cle, nom: p.nom, quantite: +conv.toFixed(2), unite: p.unite, produit_id: p.id }
+      : { cle: a.cle, nom: a.nom, quantite: q, unite: a.unite, produit_id: null };
   };
   return [
     ...L.acheter.filter(coche).map((a) => depuisIngredient(a, a.reste)),
     ...L.enStock.filter((a) => D.forces.includes(a.cle)).map((a) => depuisIngredient(a, arrondir(a.quantite, a.unite))),
-    ...L.essentiels.filter(coche).map((a) => ({ nom: a.nom, quantite: a.reste, unite: a.unite, produit_id: a.cle.slice(2) })),
-    ...L.ajouts.filter(coche).map((a) => ({ nom: a.nom, quantite: a.reste, unite: a.unite, produit_id: a.id })),
+    ...L.essentiels.filter(coche).map((a) => ({ cle: a.cle, nom: a.nom, quantite: a.reste, unite: a.unite, produit_id: a.cle.slice(2) })),
+    ...L.ajouts.filter(coche).map((a) => ({ cle: a.cle, nom: a.nom, quantite: a.reste, unite: a.unite, produit_id: a.id })),
   ];
 }
 
-function feuilleRanger(articles) {
+// driveId : la liste de courses (magasin) que ce rangement clôture, même ouverte depuis l'autre téléphone
+function feuilleRanger(articles, driveId = null) {
   const lignes = articles.map((a, n) => ligneRangement(a, n)).join("");
   const { sh } = ouvrirFeuille(`
     <form class="form">
@@ -622,10 +631,11 @@ function feuilleRanger(articles) {
       const n = await rangerDansStock(sh);
       if (!n) { toast("Aucun produit coché"); return "garder"; }
       const D = etatDrive();
-      if (D.etape === 4) {
-        if (D.driveId) await S.store.saveDrive({ id: D.driveId, statut: "range", range_le: new Date().toISOString() }).catch(() => {});
-        const params = D.params; S.drive = { ...nouveauDrive(), params }; sauverDrive();
-      }
+      const local = D.etape === 4 && (!driveId || D.driveId === driveId);
+      const id = driveId || (local ? D.driveId : null);
+      if (id) await S.store.saveDrive({ id, statut: "range", range_le: new Date().toISOString() }).catch(() => {});
+      if (local) { const params = D.params; S.drive = { ...nouveauDrive(), params }; sauverDrive(); }
+      S.magasinId = null;
       toast(`${n} produit${n > 1 ? "s" : ""} mis en stock`);
       S.onglet = "stock";
     });
@@ -732,7 +742,7 @@ const PLURIELS = { "boîte": "boîtes", pot: "pots", sachet: "sachets", paquet: 
 const qte = (q, u) => `${fmtQ(q)}${u && u !== "pièce" ? " " + (+q > 1 && PLURIELS[u] ? PLURIELS[u] : u) : ""}`;
 
 function etapesDrive(n) {
-  const noms = ["Paramètres", "Repas", "Courses"];
+  const noms = ["Paramètres", "Menu", "Liste"];
   return `<ol class="etapes-drive" aria-label="Étapes">${noms.map((x, k) => `<li class="${k + 1 === n ? "en-cours" : k + 1 < n ? "faite" : ""}" ${k + 1 === n ? 'aria-current="step"' : ""}><span>${k + 1}</span>${x}</li>`).join("")}</ol>`;
 }
 
@@ -740,15 +750,35 @@ function vueDrive() {
   const D = etatDrive();
   if (S.recettesErreur || !S.recettes.length) return `<header class="entete"><h1>Préparer un drive</h1></header>
     <div class="vide"><p>Il faut des recettes pour préparer un drive. Ajoute-en dans l'onglet Recettes.</p></div>`;
+  // Une liste de courses ouverte (celle de ce téléphone ou de l'autre)
+  if (S.magasinId) {
+    const row = (S.drives || []).find((d) => d.id === S.magasinId);
+    if (row && row.statut !== "range") return vueMagasin(row, true);
+    S.magasinId = null;
+  }
+  if (D.etape === 4 && D.params.mode === "magasin") {
+    const row = D.driveId && (S.drives || []).find((d) => d.id === D.driveId);
+    if (row && row.statut === "range") { const params = D.params; S.drive = { ...nouveauDrive(), params }; sauverDrive(); return vueDrive(); }
+    return vueMagasin(row || { id: D.driveId || null, cree_le: new Date().toISOString(), params: { ...D.params, liste: D.liste || [], panier: D.panier || [] } });
+  }
   if (D.etape === 2) return vueDriveRepas(D);
   if (D.etape === 3) return vueDriveCourses(D);
   if (D.etape === 4) return vueDriveTexte(D);
   const p = D.params;
   return `
-  <header class="entete"><h1>Préparer un drive</h1>
-    <p class="compte">L'appli propose des repas selon ton stock, tu valides, puis elle calcule ce qu'il faut acheter.</p></header>
+  <header class="entete"><h1>Ma semaine</h1>
+    <p class="compte">Comme une box HelloFresh, sans la box : tu choisis tes recettes, l'appli fait la liste par rayon en tenant compte du stock, et tu cuisines pas à pas.</p></header>
+  ${sectionMagasinsEnCours(D)}
+  ${sectionACuisiner("Cette semaine")}
+  <h2 class="titre-section">Nouvelle semaine</h2>
   ${etapesDrive(1)}
   <form id="f-drive" class="form">
+    <fieldset class="choix-mode"><legend>Les courses</legend>
+      <label><input type="radio" name="mode" value="magasin" ${p.mode !== "drive" ? "checked" : ""}>
+        <span><b>🛒 En magasin</b><small>Liste par rayon à cocher</small></span></label>
+      <label><input type="radio" name="mode" value="drive" ${p.mode === "drive" ? "checked" : ""}>
+        <span><b>🚗 En drive</b><small>Claude remplit le panier Carrefour</small></span></label>
+    </fieldset>
     <div class="duo">
       <label>Personnes<input name="personnes" type="number" min="1" max="12" value="${p.personnes}" inputmode="numeric"></label>
       <label>Dîners<input name="repas" type="number" min="0" max="21" value="${p.repas}" inputmode="numeric"></label>
@@ -763,7 +793,7 @@ function vueDrive() {
       <span>Éviter les plats végé<small>Propose seulement des repas avec viande ou poisson</small></span></label>
     <label><span>Envies ou contraintes <small>facultatif, transmis à Claude</small></span>
       <textarea name="envies" rows="2" placeholder="ex : repas rapides le soir">${esc(p.envies)}</textarea></label>
-    <button class="btn">Proposer des repas</button>
+    <button class="btn">Composer mon menu</button>
   </form>
   <section class="groupe"><h2>Courses faites sans l'appli ?</h2>
     <button class="btn btn-sec" data-drive="ranger-libre">Ranger des courses dans le stock</button>
@@ -790,20 +820,24 @@ function vueDriveRepas(D) {
   const { bilans } = simulerRepas(D.selection, D);
   const c = coutRepas(D.selection, D), autres = coutAutres(D), total = c.total + autres;
   return `
-  <header class="entete"><h1>Les repas</h1>
-    <p class="compte">${resumeRepas(sel, D)}. Change ceux qui ne te plaisent pas.</p></header>
+  <header class="entete"><h1>Ton menu</h1>
+    <p class="compte">${resumeRepas(sel, D)}. Change les recettes qui ne te plaisent pas.</p></header>
   ${etapesDrive(2)}
   ${jaugeBudget(D, total, c.inconnus)}
   <ul class="liste-recettes">${sel.map((r, i) => {
     const b = bilans.get(r.id);
-    const cout = c.total - coutRepas(D.selection.filter((_, k) => k !== i), D).total;
+    const cout = Math.max(c.total - coutRepas(D.selection.filter((_, k) => k !== i), D).total, 0);
+    const parts = D.params.personnes * (estGamelle(r) ? 2 : 1);
     return `
     <li class="repas">
-      <button class="recette" data-recette="${r.id}">
-        <span class="nom">${esc(r.nom)}</span>
-        <span class="meta">${metaRecette(r)}</span>
-        <span class="dispo">${b.ok === b.total ? `<span class="tag tag-ok">Tout est en stock</span>` : `${b.ok} sur ${b.total} en stock${b.manquants.length ? ` (manque : ${b.manquants.map((m) => esc(m.i.nom.toLowerCase())).join(", ")})` : ""}`}</span>
-        <span class="cout-repas">≈ ${euros(Math.max(cout, 0))} à acheter</span>
+      <button class="recette recette-carte" data-recette="${r.id}">
+        ${visuelRecette(r)}
+        <span class="carte-texte">
+          <span class="nom">${esc(r.nom)}</span>
+          <span class="meta">${metaRecette(r)}${estGamelle(r) ? `, ${parts} boîtes` : ""}</span>
+          <span class="dispo">${b.ok === b.total ? `<span class="tag tag-ok">Tout est en stock</span>` : `${b.ok} sur ${b.total} en stock${b.manquants.length ? ` (manque : ${b.manquants.map((m) => esc(m.i.nom.toLowerCase())).join(", ")})` : ""}`}</span>
+          <span class="cout-repas">≈ ${euros(cout)} à acheter${cout > 0 ? ` <small>soit ${euros(cout / parts)} la portion</small>` : ""}</span>
+        </span>
         <span class="jauge" style="--pc:${b.total ? Math.round((b.ok / b.total) * 100) : 0}%"></span>
       </button>
       <div class="repas-actions">
@@ -819,7 +853,7 @@ function vueDriveRepas(D) {
   </div>
   <div class="barre-actions">
     <button class="btn btn-sec" data-drive="etape" data-i="1">Retour</button>
-    <button class="btn" data-drive="etape" data-i="3" ${sel.length ? "" : "disabled"}>Valider les repas</button>
+    <button class="btn" data-drive="etape" data-i="3" ${sel.length ? "" : "disabled"}>Valider le menu</button>
   </div>`;
 }
 
@@ -860,7 +894,7 @@ function vueDriveCourses(D) {
   ${L.basiques.length ? `<section class="groupe"><h2>Basiques à avoir</h2><p class="discret">${L.basiques.map(esc).join(", ")}</p></section>` : ""}
   <div class="barre-actions">
     <button class="btn btn-sec" data-drive="etape" data-i="2">Retour</button>
-    <button class="btn" data-drive="valider">Valider la demande</button>
+    <button class="btn" data-drive="valider">${D.params.mode === "magasin" ? "Partir faire les courses" : "Valider la demande"}</button>
   </div>`;
 }
 
@@ -917,7 +951,8 @@ const dateCourte = (d) => new Date(d).toLocaleDateString("fr-FR", { weekday: "sh
 
 async function enregistrerDrive(D) {
   try {
-    D.driveId = await S.store.saveDrive({ ...(D.driveId ? { id: D.driveId } : {}), params: D.params, recettes: D.selection,
+    const params = D.params.mode === "magasin" && D.liste ? { ...D.params, liste: D.liste, panier: D.panier || [] } : D.params;
+    D.driveId = await S.store.saveDrive({ ...(D.driveId ? { id: D.driveId } : {}), params, recettes: D.selection,
       texte: D.texte, cout_estime: D.estimation ?? null });
     sauverDrive();
     S.drives = await S.store.listDrives();
@@ -939,32 +974,204 @@ function restantes(d) {
   return res;
 }
 
-function sectionACuisiner() {
+function sectionACuisiner(titre = "À cuisiner") {
   const limite = Date.now() - 30 * 864e5;
   const items = (S.drives || []).filter((d) => new Date(d.cree_le) > limite)
     .flatMap((d) => restantes(d).map((rid) => ({ d, r: S.recettes.find((x) => x.id === rid) }))).filter((x) => x.r);
   if (!items.length) return "";
-  return `<section class="groupe a-cuisiner"><h2>À cuisiner (${items.length})</h2>
+  return `<section class="groupe a-cuisiner"><h2>${titre} (${items.length} à cuisiner)</h2>
     <ul class="liste-recettes">${items.map(({ d, r }) => `
       <li class="repas">
-        <button class="recette" data-recette="${r.id}">
-          <span class="nom">${esc(r.nom)}</span>
-          <span class="meta">${metaRecette(r)}</span>
-          <span class="meta">Drive du ${dateCourte(d.cree_le)}</span>
+        <button class="recette recette-carte" data-cuisiner="${d.id}|${r.id}">
+          ${visuelRecette(r)}
+          <span class="carte-texte">
+            <span class="nom">${esc(r.nom)}</span>
+            <span class="meta">${metaRecette(r)}, ${portionsDrive(r, d)} portions</span>
+            <span class="meta">Courses du ${dateCourte(d.cree_le)}</span>
+          </span>
         </button>
-        <div class="repas-actions"><button class="lien" data-recette="${r.id}">Voir la recette</button>
+        <div class="repas-actions"><button class="lien" data-cuisiner="${d.id}|${r.id}">Cuisiner pas à pas</button>
+          <button class="lien" data-recette="${r.id}">Fiche</button>
           <button class="lien lien-discret" data-fait="${d.id}|${r.id}">Déjà fait</button></div>
       </li>`).join("")}</ul></section>`;
+}
+// Portions prévues pour une recette d'un drive (une gamelle = 2 midis)
+const portionsDrive = (r, d) => (+d?.params?.personnes || S.foyer?.nb_personnes || r.portions) * (estGamelle(r) ? 2 : 1);
+
+// Visuel d'une recette : un emoji sur la couleur de sa protéine
+const EMOJIS = [[/burger/, "🍔"], [/pizza/, "🍕"], [/taco|wrap|fajita|burrito|quesadilla|kebab/, "🌯"], [/curry|tikka|massala|colombo|tajine|couscous/, "🍛"],
+  [/pate|spaghetti|lasagne|tagliatelle|penne|carbonara|bolognaise|gnocchi|linguine|macaroni/, "🍝"], [/soupe|veloute|potage|ramen|pho/, "🍲"],
+  [/salade|bowl|poke/, "🥗"], [/omelette|oeuf|frittata|shakshuka/, "🍳"], [/riz|risotto|paella|wok|nouille|pad thai|cantonais/, "🍚"],
+  [/gratin|hachi|parmentier|chili|mijot|bourguignon|blanquette/, "🥘"], [/saumon|cabillaud|poisson|colin|lieu|thon|crevette|truite|maquereau|merlu/, "🐟"],
+  [/poulet|dinde|volaille|canard/, "🍗"], [/boeuf|steak|porc|veau|agneau|saucisse/, "🥩"]];
+const PROT_EMOJI = { poisson: "🐟", volaille: "🍗", viande: "🥩", "végé": "🥗" };
+function visuelRecette(r) {
+  const n = norm(r.nom), tags = r.tags || [];
+  const emoji = (EMOJIS.find(([re]) => re.test(n)) || [])[1] || PROT_EMOJI[tags.find((t) => PROT_EMOJI[t])] || "🍽️";
+  const prot = tags.find((t) => PROTEINES.includes(t)) || "autre";
+  return `<span class="visuel v-${prot === "végé" ? "vege" : prot}" aria-hidden="true">${emoji}</span>`;
+}
+
+// ---------- Liste de courses en magasin (façon box, mais c'est toi qui fais les courses) ----------
+// Rayons dans l'ordre d'un passage en magasin
+const RAYONS = [
+  ["Fruits & légumes", "🥦"], ["Boulangerie", "🥖"], ["Boucherie & volaille", "🥩"], ["Poissonnerie", "🐟"], ["Frais & charcuterie", "🥓"],
+  ["Crèmerie & œufs", "🧀"], ["Épicerie salée", "🥫"], ["Sauces, épices & huiles", "🧂"], ["Épicerie sucrée", "🍫"], ["Boissons", "🧃"],
+  ["Surgelés", "❄️"], ["Hygiène & entretien", "🧴"], ["Autres", "🛍️"],
+];
+const REGLES_RAYON = [
+  [/sel|poivre|epice|cumin|curry|paprika|curcuma|herbe de provence|thym|laurier|origan|cannelle|muscade|huile|vinaigre|moutarde|ketchup|mayonnaise|sauce soja|soja sale|bouillon|miel|tabasco|harissa|piment|pesto|sauce/, "Sauces, épices & huiles"],
+  [/thon frai|steak de thon|pave de thon/, "Poissonnerie"],
+  [/concass|concentr|coulis|en boite|conserve|bocal|pois chiche|lentille|haricot rouge|haricot blanc|flageolet|mai |mai$|thon|sardine|lait de coco|olive|cornichon|pulpe/, "Épicerie salée"],
+  [/jambon|lardon|bacon|chorizo|knacki|saucisson|pate feuillete|pate brisee|pate a pizza|pate sablee|gnocchi|ravioli|tortellini|blanc de poulet|blanc de dinde/, "Frais & charcuterie"],
+  [/saumon|cabillaud|colin|lieu|truite|maquereau|crevette|poisson|dorade|merlu|moule|gambas|crabe|surimi/, "Poissonnerie"],
+  [/poulet|dinde|boeuf|steak|viande|porc|veau|agneau|canard|escalope|cuisse|filet mignon|saute|hache|merguez|saucisse|chipolata|roti|cote|aiguillette/, "Boucherie & volaille"],
+  [/oeuf|yaourt|fromage|feta|emmental|parmesan|mozzarella|creme|lait|beurre|skyr|ricotta|chevre|comte|raclette|mascarpone|burrata|gruyere|cheddar|reblochon/, "Crèmerie & œufs"],
+  [/pain|tortilla|wrap|brioche|baguette|bun|pita|naan/, "Boulangerie"],
+  [/tomate|poivron|courgette|salade|concombre|carotte|brocoli|epinard|champignon|poireau|avocat|citron|oignon|ail|echalote|pomme de terre|patate|aubergine|chou|haricot vert|asperge|menthe|persil|coriandre|basilic|ciboulette|gingembre|fruit|pomme|banane|poire|orange|mangue|ananas|fraise|framboise|myrtille|raisin|kiwi|pamplemousse|potiron|butternut|courge|radis|fenouil|celeri|navet|betterave|mache|roquette|laitue|endive|legume|petit pois|feve|citronnelle|grenade|melon|pasteque|peche|abricot|cerise|clementine|mandarine/, "Fruits & légumes"],
+  [/pate|riz|quinoa|semoule|boulgour|farine|nouille|vermicelle|polenta|chapelure|levure|crouton|cereale|flocon/, "Épicerie salée"],
+  [/sucre|chocolat|cafe|the$|the |biscuit|confiture|compote|cacao|vanille|amande|noisette|noix|raisin sec|pate a tartiner/, "Épicerie sucrée"],
+  [/eau|jus|soda|vin|biere|sirop/, "Boissons"],
+  [/savon|lessive|papier|vaisselle|eponge|shampo|dentifrice|gel douche|sac poubelle|essuie/, "Hygiène & entretien"],
+];
+const RAYON_CATEGORIE = { "Fruits & légumes": "Fruits & légumes", "Viande & poisson": "Boucherie & volaille", "Produits laitiers": "Crèmerie & œufs",
+  "Surgelés": "Surgelés", "Épicerie salée": "Épicerie salée", "Épicerie sucrée": "Épicerie sucrée", "Boissons": "Boissons",
+  "Pain & viennoiseries": "Boulangerie", "Hygiène & entretien": "Hygiène & entretien" };
+function rayonPour(nom, produit, unite) {
+  const px = prixPour(nom);
+  if (/surgel/i.test(px?.produit || "") || produit?.categorie === "Surgelés") return "Surgelés";
+  const n = norm(nom);
+  let r = (REGLES_RAYON.find(([re]) => re.test(n)) || [])[1];
+  if (r === "Fruits & légumes" && unite === "boîte") r = "Épicerie salée";
+  return r || RAYON_CATEGORIE[produit?.categorie] || "Autres";
+}
+
+// Fige la liste au moment de partir : elle est enregistrée avec le drive, donc lisible sur les deux téléphones
+function construireListe(D) {
+  const L = listeCourses(D);
+  const coche = (a) => !D.decoches.includes(a.cle);
+  const rangers = new Map(articlesARanger(D).map((x) => [x.cle, x]));
+  const items = [
+    ...L.acheter.filter(coche).map((a) => ({ a, q: a.reste, pour: a.recettes.join(", ") })),
+    ...L.enStock.filter((a) => D.forces.includes(a.cle)).map((a) => ({ a, q: arrondir(a.quantite, a.unite), pour: a.recettes.join(", ") })),
+    ...L.essentiels.filter(coche).map((a) => ({ a, q: a.reste, pour: "Essentiel à racheter" })),
+    ...L.ajouts.filter(coche).map((a) => ({ a, q: a.reste, pour: "Pour le stock" })),
+  ];
+  return items.map(({ a, q, pour }) => {
+    const p = a.produit || S.produits.find((x) => x.id === a.cle.slice(2));
+    const px = coutAchat(a.nom, q, a.unite);
+    const pack = px && (px.nb > 1 || convertir(q, a.unite, px.px.unite) < +px.px.quantite * 0.8) ? `${px.nb} × ${px.px.produit || px.px.nom}` : px?.px.produit || null;
+    return { cle: a.cle, nom: a.nom, q: qte(q, a.unite), pour, rayon: rayonPour(a.nom, p, a.unite), prix: px ? +px.cout.toFixed(2) : null, pack,
+      ranger: rangers.get(a.cle) || { nom: a.nom, quantite: q, unite: a.unite, produit_id: null } };
+  });
+}
+
+function vueMagasin(row, autreTel = false) {
+  const liste = row.params?.liste || [], panier = new Set(row.params?.panier || []);
+  const nb = liste.length, pris = liste.filter((x) => panier.has(x.cle)).length;
+  const total = liste.reduce((s, x) => s + (x.prix || 0), 0);
+  const parRayon = RAYONS.map(([r, ic]) => ({ r, ic, items: liste.filter((x) => (x.rayon || "Autres") === r) })).filter((g) => g.items.length);
+  const ligne = (x) => `
+    <li class="article ${panier.has(x.cle) ? "pris" : ""}"><label>
+      <input type="checkbox" data-caddie="${esc(x.cle)}" data-liste="${row.id || ""}" ${panier.has(x.cle) ? "checked" : ""}>
+      <span class="article-texte"><b>${esc(x.nom)}</b> <span class="article-q">${esc(x.q)}</span>
+        ${x.prix != null ? `<span class="article-prix">≈ ${euros(x.prix)}</span>` : ""}
+        ${x.pack ? `<small class="article-pack">${esc(x.pack)}</small>` : ""}
+        <small>${esc(x.pour)}</small></span>
+    </label></li>`;
+  return `
+  <header class="entete"><h1>En magasin</h1>
+    <p class="compte">Liste du ${dateCourte(row.cree_le)}, rangée dans l'ordre des rayons. Coche ce que tu mets dans le caddie.</p></header>
+  <div class="caddie ${pris === nb && nb ? "caddie-plein" : ""}">
+    <div class="budget-ligne"><span id="caddie-compte">${pris} / ${nb} dans le caddie</span><b>≈ ${euros(total)}</b></div>
+    <span class="budget-jauge" id="caddie-jauge" style="--pc:${nb ? Math.round((pris / nb) * 100) : 0}%"></span>
+  </div>
+  ${nb ? parRayon.map((g) => `<section class="groupe rayon"><h2>${g.ic} ${esc(g.r)}</h2><ul class="liste articles">${g.items.map(ligne).join("")}</ul></section>`).join("")
+    : `<div class="vide"><p>Rien à acheter : tout est déjà dans le stock.</p></div>`}
+  <div class="form fin-courses">
+    <button class="btn btn-sec" data-partager="${row.id || ""}">Envoyer la liste</button>
+    ${autreTel ? `<button class="btn btn-sec" data-magasin-fermer>Retour</button>` : `<button class="btn btn-sec" data-drive="etape" data-i="3">Modifier la liste</button>`}
+    <button class="lien lien-discret" data-abandon="${row.id || ""}">Abandonner cette liste</button>
+  </div>
+  <div class="barre-actions barre-une">
+    <button class="btn" data-fin-courses="${row.id || ""}">J'ai fini les courses</button>
+  </div>`;
+}
+
+// La liste affichée : celle de l'historique (partagée) ou, avant son enregistrement, celle de ce téléphone
+function listeMagasin(id) {
+  const row = id && (S.drives || []).find((d) => d.id === id);
+  if (row) return row;
+  const D = etatDrive();
+  return { id: null, local: true, params: { ...D.params, liste: D.liste || [], panier: D.panier || [] } };
+}
+const pousserPanier = debounce((id, params) => S.store.saveDrive({ id, params }).catch((e) => toast("Liste non synchronisée : " + e.message)), 500);
+function cocherCaddie(input) {
+  const row = listeMagasin(input.dataset.liste);
+  const panier = new Set(row.params.panier || []);
+  input.checked ? panier.add(input.dataset.caddie) : panier.delete(input.dataset.caddie);
+  row.params = { ...row.params, panier: [...panier] };
+  const D = etatDrive();
+  if (row.local || D.driveId === row.id) { D.panier = [...panier]; sauverDrive(); }
+  if (row.id) pousserPanier(row.id, row.params);
+  input.closest("li").classList.toggle("pris", input.checked);
+  navigator.vibrate?.(8);
+  const nb = row.params.liste.length, pris = row.params.liste.filter((x) => panier.has(x.cle)).length;
+  const c = $("#caddie-compte"); if (c) c.textContent = `${pris} / ${nb} dans le caddie`;
+  const j = $("#caddie-jauge"); if (j) j.style.setProperty("--pc", `${nb ? Math.round((pris / nb) * 100) : 0}%`);
+  $(".caddie")?.classList.toggle("caddie-plein", pris === nb && nb > 0);
+  if (pris === nb && nb && input.checked) toast("Tout est dans le caddie 🎉");
+}
+function finirCourses(id) {
+  const row = listeMagasin(id);
+  const panier = new Set(row.params.panier || []);
+  const liste = row.params.liste || [];
+  const pris = liste.filter((x) => panier.has(x.cle));
+  if (!pris.length && liste.length && !confirm("Rien n'est coché. Ranger quand même toute la liste ?")) return;
+  feuilleRanger((pris.length ? pris : liste).map((x) => x.ranger), row.id || null);
+}
+function texteListe(row) {
+  const liste = row.params?.liste || [], panier = new Set(row.params?.panier || []);
+  return [`Courses du ${dateCourte(row.cree_le || Date.now())}`,
+    ...RAYONS.map(([r, ic]) => {
+      const items = liste.filter((x) => (x.rayon || "Autres") === r);
+      return items.length ? `\n${ic} ${r}\n` + items.map((x) => `${panier.has(x.cle) ? "✓" : "☐"} ${x.nom} : ${x.q}`).join("\n") : "";
+    }).filter(Boolean)].join("\n");
+}
+async function partagerListe(id) {
+  const txt = texteListe(listeMagasin(id));
+  if (navigator.share) { try { await navigator.share({ title: "Liste de courses", text: txt }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  copier(txt, "Liste copiée");
+}
+
+async function abandonnerListe(id) {
+  if (!confirm("Abandonner cette liste de courses ? Elle disparaîtra aussi de l'autre téléphone.")) return;
+  const D = etatDrive();
+  if (id) await S.store.deleteDrive(id).catch(() => {});
+  if (D.etape === 4 && (!id || D.driveId === id)) { const params = D.params; S.drive = { ...nouveauDrive(), params }; sauverDrive(); }
+  S.magasinId = null; toast("Liste abandonnée"); await charger(); scrollTo(0, 0);
+}
+
+// Listes en cours visibles sur les deux téléphones (sauf celle que ce téléphone affiche déjà)
+function sectionMagasinsEnCours(D) {
+  const ds = (S.drives || []).filter((d) => d.statut !== "range" && d.params?.liste && !(D.etape === 4 && d.id === D.driveId));
+  if (!ds.length) return "";
+  return `<section class="groupe"><h2>Courses à faire</h2><ul class="liste historique">${ds.map((d) => {
+    const panier = new Set(d.params.panier || []), nb = d.params.liste.length, pris = d.params.liste.filter((x) => panier.has(x.cle)).length;
+    return `<li><button class="histo" data-magasin="${d.id}">
+      <span class="nom">🛒 Liste du ${dateCourte(d.cree_le)}</span>
+      <span class="meta">${nb} article${nb > 1 ? "s" : ""}, ${pris} dans le caddie${d.cout_estime != null ? `, ≈ ${euros(+d.cout_estime)}` : ""}</span>
+    </button></li>`; }).join("")}</ul></section>`;
 }
 
 function sectionHistorique() {
   const ds = S.drives || [];
   if (!ds.length) return "";
-  return `<section class="groupe"><h2>Derniers drives</h2>
+  return `<section class="groupe"><h2>Dernières semaines</h2>
     <ul class="liste historique">${ds.slice(0, 10).map((d) => {
       const n = (d.recettes || []).length, faits = n - restantes(d).length;
       return `<li><button class="histo" data-histo="${d.id}">
-        <span class="nom">Drive du ${dateCourte(d.cree_le)}</span>
+        <span class="nom">${d.params?.liste ? "Courses" : "Drive"} du ${dateCourte(d.cree_le)}</span>
         <span class="meta">${n} repas, ${faits} cuisiné${faits > 1 ? "s" : ""}${d.cout_estime != null ? `, ≈ ${euros(+d.cout_estime)}` : ""}</span>
         <span class="tag ${d.statut === "range" ? "tag-ok" : "tag-date"}">${d.statut === "range" ? "Courses rangées" : "Courses à récupérer"}</span>
       </button></li>`; }).join("")}</ul></section>`;
@@ -983,7 +1190,7 @@ function feuilleDrive(id) {
   }).join("");
   const { sh, fermer } = ouvrirFeuille(`
     <form class="form">
-      <div class="feuille-tete"><h2>Drive du ${dateCourte(d.cree_le)}</h2><button type="button" class="lien" data-fermer>Fermer</button></div>
+      <div class="feuille-tete"><h2>${d.params?.liste ? "Courses" : "Drive"} du ${dateCourte(d.cree_le)}</h2><button type="button" class="lien" data-fermer>Fermer</button></div>
       <p class="discret sans-marge">${d.statut === "range" ? `Courses rangées le ${dateCourte(d.range_le || d.cree_le)}` : "Courses pas encore rangées"}${d.cout_estime != null ? `, estimation ${euros(+d.cout_estime)}` : ""}.</p>
       <ul class="choix">${lignes}</ul>
       ${d.texte ? `<button type="button" class="btn btn-sec" data-copier-drive>Copier à nouveau la demande</button>` : ""}
@@ -1055,6 +1262,15 @@ function brancher() {
     if (t.dataset.drive) return actionDrive(t.dataset.drive, t.dataset.i);
     if (t.dataset.fait) { const [d, rid] = t.dataset.fait.split("|"); await marquerCuisinee(rid, d); toast("Recette marquée comme cuisinée"); return charger(); }
     if (t.dataset.histo) return feuilleDrive(t.dataset.histo);
+    if (t.dataset.cuisiner) {
+      const [did, rid] = t.dataset.cuisiner.split("|"), r = S.recettes.find((x) => x.id === rid);
+      return r && ouvrirCuisine(r, portionsDrive(r, (S.drives || []).find((d) => d.id === did)), did);
+    }
+    if (t.dataset.magasin) { S.magasinId = t.dataset.magasin; rendre(); scrollTo(0, 0); return; }
+    if ("magasinFermer" in t.dataset) { S.magasinId = null; rendre(); scrollTo(0, 0); return; }
+    if ("partager" in t.dataset) return partagerListe(t.dataset.partager);
+    if ("finCourses" in t.dataset) return finirCourses(t.dataset.finCourses);
+    if ("abandon" in t.dataset) return abandonnerListe(t.dataset.abandon);
     if (t.dataset.delta) return changerQuantite(t.dataset.id, +t.dataset.delta);
     if (t.dataset.edit) return feuilleProduit(S.produits.find((p) => p.id === t.dataset.edit));
     if (t.dataset.emp) return feuilleEmplacement(t.dataset.emp === "nouveau" ? null : S.emplacements.find((e) => e.id === t.dataset.emp));
@@ -1076,6 +1292,8 @@ function brancher() {
   const fd = $("#f-drive");
   if (fd) fd.onsubmit = (ev) => { ev.preventDefault(); lancerSelection(new FormData(fd)); };
   app.onchange = (ev) => {
+    const cad = ev.target.closest("input[data-caddie]");
+    if (cad) return cocherCaddie(cad);
     const f = ev.target.closest("input[data-force]");
     if (f) {
       const D = etatDrive(), k = f.dataset.force;
@@ -1331,7 +1549,8 @@ function feuilleRecette(r, portions = r.portions) {
       <h3>Ingrédients</h3>
       <ul class="ingredients">${r.ingredients.map((i) => ligneIngredient(i, f)).join("")}</ul>
       ${etapes.length ? `<h3>Préparation</h3><ol class="etapes">${etapes.map((e) => `<li>${esc(e)}</li>`).join("")}</ol>` : ""}
-      <button class="btn">J'ai cuisiné cette recette</button>
+      ${etapes.length ? `<button type="button" class="btn" data-pas-a-pas>Cuisiner pas à pas</button>` : ""}
+      <button class="btn ${etapes.length ? "btn-sec" : ""}">J'ai cuisiné cette recette</button>
       <button type="button" class="btn btn-sec" data-modifier>Modifier la recette</button>
       <button type="button" class="btn btn-danger" data-supprimer>Supprimer la recette</button>
     </form>`,
@@ -1339,6 +1558,162 @@ function feuilleRecette(r, portions = r.portions) {
     async () => { if (!confirm(`Supprimer la recette « ${r.nom} » ?`)) return false; await S.store.deleteRecette(r.id); toast("Recette supprimée"); return true; });
   sh.querySelectorAll("[data-portions]").forEach((b) => (b.onclick = () => feuilleRecette(r, Math.max(1, portions + +b.dataset.portions))));
   $("[data-modifier]", sh).onclick = () => feuilleEditionRecette(r);
+  const pap = $("[data-pas-a-pas]", sh); if (pap) pap.onclick = () => ouvrirCuisine(r, portions);
+}
+
+// ------------------------------------------------------------------
+//  Mode cuisine pas à pas (comme les fiches HelloFresh) : mise en place, une étape par écran, minuteurs
+// ------------------------------------------------------------------
+// Durées repérées dans une étape : « 12 min », « 3 à 4 min », « 1 h »
+function dureesEtape(txt) {
+  const res = [];
+  for (const m of String(txt).matchAll(/(\d+)\s*(?:(?:à|a|-)\s*(\d+)\s*)?(min(?:utes?)?|h(?:eures?)?)(?![a-z])/gi)) {
+    const v = +(m[2] || m[1]) * (m[3][0].toLowerCase() === "h" ? 60 : 1);
+    if (v > 0 && v <= 600 && !res.includes(v)) res.push(v);
+  }
+  return res;
+}
+// Ingrédients cités dans une étape
+function ingredientsEtape(r, txt) {
+  const t = " " + norm(txt) + " ";
+  return r.ingredients.filter((i) => mots(i.nom).some((m) => m.length > 2 && t.includes(" " + m + " ")));
+}
+const qteIng = (i, f) => (i.quantite == null ? "" : qte(+(i.quantite * f).toFixed(2), i.unite));
+
+function ouvrirCuisine(r, portions = r.portions, driveId = null) {
+  $("#sheet").classList.remove("ouverte"); $("#sheet").hidden = $("#sheet-backdrop").hidden = true;
+  const etapes = (r.etapes || "").split("\n").map((e) => e.trim()).filter(Boolean);
+  S.cuisine = { r, portions, driveId, etapes, i: 0, sortis: new Set() };
+  S.minuteurs ??= [];
+  document.body.classList.add("cuisine-ouverte");
+  garderEcranAllume();
+  rendreCuisine();
+}
+async function garderEcranAllume() {
+  try { if (S.cuisine && navigator.wakeLock && !S.wake) { S.wake = await navigator.wakeLock.request("screen"); S.wake.addEventListener?.("release", () => (S.wake = null)); } } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.cuisine) garderEcranAllume(); });
+
+function fermerCuisine(force = false) {
+  if (!force && S.minuteurs?.some((m) => !m.fini) && !confirm("Un minuteur tourne encore. Fermer quand même ?")) return false;
+  S.minuteurs = []; S.cuisine = null;
+  S.wake?.release?.().catch(() => {}); S.wake = null;
+  $("#cuisine").hidden = true; $("#cuisine").innerHTML = "";
+  document.body.classList.remove("cuisine-ouverte");
+  return true;
+}
+
+function rendreCuisine() {
+  const C = S.cuisine, el = $("#cuisine");
+  if (!C) return;
+  const { r, etapes, portions } = C, f = portions / r.portions, n = etapes.length, fin = C.i > n;
+  const chiffres = r.ingredients.filter((i) => i.quantite != null), basiques = r.ingredients.filter((i) => i.quantite == null);
+  let corps;
+  if (C.i === 0) {
+    corps = `
+      <p class="cuisine-sur">Avant de commencer</p>
+      <h2 class="cuisine-h">Sors tes ingrédients</h2>
+      <p class="discret sans-marge">${r.temps_min ? `${r.temps_min} min, ` : ""}${portions} portion${portions > 1 ? "s" : ""}. Coche au fur et à mesure.</p>
+      <ul class="liste articles mise-en-place">${chiffres.map((i, k) => {
+        const { etat, p } = etatIngredient(i, f);
+        return `<li class="article ${C.sortis.has(k) ? "pris" : ""}"><label>
+          <input type="checkbox" data-sorti="${k}" ${C.sortis.has(k) ? "checked" : ""}>
+          <span class="article-texte"><b>${esc(i.nom)}</b> <span class="article-q">${esc(qteIng(i, f))}</span>
+            <small class="${etat === "manque" ? "rouge" : ""}">${etat === "manque" ? "Pas en stock" : p ? [p.nom, S.emplacements.find((e) => e.id === p.emplacement_id)?.nom].filter(Boolean).map(esc).join(", ") : ""}</small></span>
+        </label></li>`; }).join("")}</ul>
+      ${basiques.length ? `<p class="discret">À portée de main : ${basiques.map((i) => esc(i.nom.toLowerCase())).join(", ")}.</p>` : ""}`;
+  } else if (!fin) {
+    const txt = etapes[C.i - 1], ings = ingredientsEtape(r, txt), durees = dureesEtape(txt);
+    corps = `
+      <p class="cuisine-sur">Étape ${C.i} sur ${n}</p>
+      <p class="cuisine-etape">${esc(txt)}</p>
+      ${ings.length ? `<div class="cuisine-ings">${ings.map((i) => `<span class="puce-ing">${i.quantite != null ? `<b>${esc(qteIng(i, f))}</b> ` : ""}${esc(i.nom.toLowerCase())}</span>`).join("")}</div>` : ""}
+      ${durees.map((d) => `<button class="btn btn-sec btn-minuteur" data-minuteur-lancer="${d}">⏱ Lancer un minuteur de ${d >= 60 && d % 60 === 0 ? `${d / 60} h` : `${d} min`}</button>`).join("")}`;
+  } else {
+    corps = `
+      <div class="cuisine-fin"><span aria-hidden="true">🍽️</span>
+      <h2 class="cuisine-h">Bon appétit !</h2>
+      <p class="discret">Retire du stock ce que tu as utilisé : l'appli garde le compte juste et coche la recette dans ta semaine.</p></div>
+      <button class="btn" data-c="stock">Retirer les ingrédients du stock</button>
+      <button class="btn btn-sec" data-c="terminer">Terminer sans toucher au stock</button>`;
+  }
+  el.innerHTML = `
+    <div class="cuisine-tete">
+      <button class="lien" data-c="fermer">Fermer</button>
+      <span class="cuisine-titre">${esc(r.nom)}</span>
+    </div>
+    <ol class="cuisine-progres" aria-hidden="true">${Array.from({ length: n + 1 }, (_, k) => `<li class="${k < C.i ? "faite" : k === C.i ? "en-cours" : ""}"></li>`).join("")}</ol>
+    <div class="cuisine-minuteurs" id="minuteurs">${puceMinuteurs()}</div>
+    <div class="cuisine-corps">${corps}</div>
+    ${fin ? "" : `<div class="cuisine-bas">
+      <button class="btn btn-sec" data-c="prec" ${C.i === 0 ? "disabled" : ""}>Précédent</button>
+      <button class="btn" data-c="suiv">${C.i === 0 ? "C'est parti" : C.i === n ? "Terminé" : "Étape suivante"}</button>
+    </div>`}`;
+  el.hidden = false;
+  el.scrollTop = 0;
+  el.onclick = async (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    const a = b.dataset.c;
+    if (a === "fermer") return fermerCuisine();
+    if (a === "prec") { C.i = Math.max(0, C.i - 1); return rendreCuisine(); }
+    if (a === "suiv") { C.i = Math.min(n + 1, C.i + 1); navigator.vibrate?.(6); return rendreCuisine(); }
+    if (a === "stock") { if (fermerCuisine()) feuilleCuisine(r, portions); return; }
+    if (a === "terminer") { if (!fermerCuisine()) return; await marquerCuisinee(r.id, C.driveId); toast("Recette cochée dans ta semaine"); return charger(); }
+    if (b.dataset.minuteurLancer) return lancerMinuteur(+b.dataset.minuteurLancer, etapes[C.i - 1]);
+    if (b.dataset.minuteur) return arreterMinuteur(b.dataset.minuteur);
+  };
+  el.onchange = (ev) => {
+    const k = ev.target.dataset.sorti;
+    if (k == null) return;
+    ev.target.checked ? C.sortis.add(+k) : C.sortis.delete(+k);
+    ev.target.closest("li").classList.toggle("pris", ev.target.checked);
+  };
+}
+
+// ---------- Minuteurs ----------
+const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function puceMinuteurs() {
+  return (S.minuteurs || []).map((m) => {
+    const reste = Math.max(0, Math.round((m.fin - Date.now()) / 1000));
+    return `<button class="minuteur ${m.fini ? "sonne" : ""}" data-minuteur="${m.id}" aria-label="${m.fini ? "Minuteur terminé, toucher pour l'enlever" : "Minuteur, toucher pour l'arrêter"}">
+      <span>${esc(m.label)}</span><b>${m.fini ? "Terminé" : mmss(reste)}</b></button>`;
+  }).join("");
+}
+function lancerMinuteur(min, etape) {
+  try { S.audio ??= new (window.AudioContext || window.webkitAudioContext)(); S.audio.resume(); } catch {} // débloque le son sur iPhone
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+  const label = String(etape).replace(/[.,;:].*$/, "").slice(0, 26) || `${min} min`;
+  S.minuteurs.push({ id: String(Date.now()), label, fin: Date.now() + min * 60000, fini: false });
+  clearInterval(S.tic); S.tic = setInterval(ticMinuteurs, 1000);
+  ticMinuteurs();
+  toast(`Minuteur lancé : ${min} min`);
+}
+function arreterMinuteur(id) {
+  const m = S.minuteurs.find((x) => x.id === id);
+  if (m && !m.fini && !confirm("Arrêter ce minuteur ?")) return;
+  S.minuteurs = S.minuteurs.filter((x) => x.id !== id);
+  ticMinuteurs();
+}
+function ticMinuteurs() {
+  for (const m of S.minuteurs || []) if (!m.fini && Date.now() >= m.fin) { m.fini = true; sonner(m); }
+  const z = $("#minuteurs"); if (z) z.innerHTML = puceMinuteurs();
+  if (!(S.minuteurs || []).some((m) => !m.fini)) clearInterval(S.tic);
+}
+function sonner(m) {
+  navigator.vibrate?.([400, 150, 400, 150, 400]);
+  try {
+    const ctx = S.audio;
+    if (ctx) for (let k = 0; k < 3; k++) {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + k * 0.45;
+      o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      o.start(t); o.stop(t + 0.36);
+    }
+  } catch {}
+  if ("Notification" in window && Notification.permission === "granted")
+    navigator.serviceWorker?.ready.then((reg) => reg.showNotification("Minuteur terminé", { body: m.label, tag: "minuteur-" + m.id, icon: "icons/icon-192.png" })).catch(() => {});
+  toast(`⏱ ${m.label} : c'est prêt`);
 }
 
 // Après avoir cuisiné : on propose quoi retirer du stock, modifiable

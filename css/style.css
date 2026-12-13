@@ -342,3 +342,69 @@ code { font-size: .9em; }
 .histo .nom { font-size: 16px; }
 .histo .meta { font-size: 13px; color: var(--encre-2); }
 .choix-ligne.fait .nom { color: var(--frigo); }
+
+/* =============================================================
+   Ma semaine — menu façon box, courses en magasin, cuisine pas à pas
+   ============================================================= */
+.titre-section { font-size: 22px; font-weight: 800; letter-spacing: -0.01em; margin: 26px 0 10px; }
+.choix-mode { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.choix-mode legend { font-size: 14px; font-weight: 600; color: var(--encre-2); margin-bottom: 5px; padding: 0; }
+.form .choix-mode label { display: block; cursor: pointer; }
+.choix-mode input { position: absolute; opacity: 0; }
+.choix-mode label > span { display: flex; flex-direction: column; gap: 2px; height: 100%; padding: 11px 12px; border-radius: 12px; border: 1.5px solid var(--trait); background: var(--surface); }
+.choix-mode b { color: var(--encre); font-size: 16px; }
+.choix-mode small { color: var(--encre-2); font-size: 13px; font-weight: 400; }
+.choix-mode input:checked + span { border-color: var(--frigo); border-width: 2.5px; padding: 10px 11px; background: color-mix(in srgb, var(--frigo) 7%, var(--surface)); }
+.choix-mode input:focus-visible + span { outline: 2.5px solid var(--congel); outline-offset: 2px; }
+
+/* Cartes recettes avec visuel */
+.recette-carte { display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: start; }
+.carte-texte { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.visuel { --v: var(--placard); width: 64px; height: 64px; border-radius: 14px; display: grid; place-items: center; font-size: 34px; line-height: 1;
+  background: color-mix(in srgb, var(--v) 18%, var(--surface)); }
+.v-poisson { --v: var(--congel); } .v-volaille { --v: var(--ambre); } .v-viande { --v: var(--rouge); } .v-vege { --v: var(--frigo); }
+.cout-repas small { font-weight: 500; color: var(--encre-2); font-size: 13px; }
+
+/* Liste en magasin */
+.caddie { position: sticky; top: calc(var(--sat) + 6px); z-index: 4; margin: 0 0 6px; padding: 12px 14px; border-radius: var(--rayon); background: var(--surface); border: 1px solid var(--trait);
+  display: flex; flex-direction: column; gap: 7px; box-shadow: 0 4px 14px color-mix(in srgb, var(--encre) 8%, transparent); }
+.caddie-plein { border-color: var(--frigo); }
+.rayon > h2 { font-size: 17px; color: var(--encre); font-weight: 700; }
+.article.pris .article-texte { opacity: .45; text-decoration: line-through; }
+.article.pris .article-q, .article.pris .article-prix { color: var(--encre-2); }
+.articles .article label { min-height: 52px; }
+.fin-courses { margin-top: 22px; }
+.barre-une { grid-template-columns: 1fr; }
+.rouge { color: var(--rouge) !important; }
+
+/* Mode cuisine */
+body.cuisine-ouverte { overflow: hidden; }
+.cuisine { position: fixed; inset: 0; z-index: 25; overflow-y: auto; overscroll-behavior: contain; background: var(--papier);
+  display: flex; flex-direction: column; padding: calc(var(--sat) + 8px) 18px calc(var(--sab) + 16px); }
+.cuisine > * { width: 100%; max-width: 640px; margin-left: auto; margin-right: auto; }
+.cuisine-tete { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.cuisine-tete .lien { padding-left: 0; }
+.cuisine-titre { flex: 1; min-width: 0; text-align: right; font-weight: 600; font-size: 15px; color: var(--encre-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cuisine-progres { list-style: none; padding: 0; margin: 4px auto 10px; display: flex; gap: 4px; }
+.cuisine-progres li { flex: 1; height: 4px; border-radius: 2px; background: var(--trait); }
+.cuisine-progres li.faite { background: color-mix(in srgb, var(--frigo) 45%, var(--trait)); }
+.cuisine-progres li.en-cours { background: var(--frigo); }
+.cuisine-minuteurs { display: flex; flex-wrap: wrap; gap: 8px; }
+.cuisine-minuteurs:empty { display: none; }
+.minuteur { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; border: 0; background: var(--encre); color: var(--papier); font-size: 14px; }
+.minuteur b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.minuteur.sonne { background: var(--rouge); animation: sonne 1s infinite; }
+@keyframes sonne { 50% { transform: scale(1.04); } }
+.cuisine-corps { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px 0 20px; }
+.cuisine-sur { margin: 0; font-size: 15px; font-weight: 700; color: var(--frigo); text-transform: uppercase; letter-spacing: .06em; }
+.cuisine-h { font-size: 30px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+.cuisine-etape { margin: 0; font-size: 26px; line-height: 1.35; font-weight: 500; }
+.cuisine-ings { display: flex; flex-wrap: wrap; gap: 8px; }
+.puce-ing { padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--trait); font-size: 15px; }
+.puce-ing b { color: var(--frigo); }
+.btn-minuteur { font-size: 18px; padding: 16px; }
+.cuisine-bas { position: sticky; bottom: 0; display: grid; grid-template-columns: 1fr 2fr; gap: 8px; padding-top: 10px; background: var(--papier); }
+.cuisine-fin { text-align: center; padding-top: 24px; }
+.cuisine-fin > span { font-size: 72px; }
+.mise-en-place .article label { padding: 12px; }
+@media (prefers-reduced-motion: reduce) { .minuteur.sonne { animation: none; } }
