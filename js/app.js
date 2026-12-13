@@ -406,24 +406,34 @@ function choisirRepas(D, ids, exclure, nbRestants = 1, type = null) {
   const choisies = recettesDe(ids);
   const evals = candidats(D, [...ids, ...exclure], type).map((r) => {
     const cout = coutPrudent([...ids, r.id], D) - base;
-    let note = noteRecette(r, D, choisies, reserve) - 0.8 * (cout / ref);
+    let note = noteRecette(r, D, choisies, reserve) - 0.5 * (cout / ref);
     if (cout > cible) note -= 1.5 * ((cout - cible) / ref);
     return { r, cout, note, tient: cout <= restant + 0.01 };
   });
   if (!evals.length) return null;
   const tiennent = evals.filter((e) => e.tient);
-  return (tiennent.length ? tiennent.sort((a, b) => b.note - a.note)[0] : evals.sort((a, b) => a.cout - b.cout)[0]);
+  if (!tiennent.length) return evals.sort((a, b) => a.cout - b.cout)[0];
+  // Tirage au sort parmi les recettes presque aussi bien notées que la meilleure, pour varier les menus
+  tiennent.sort((a, b) => b.note - a.note);
+  const proches = tiennent.filter((e) => e.note >= tiennent[0].note - 0.5).slice(0, 5);
+  return proches[Math.floor(Math.random() * proches.length)];
 }
 
 // Note d'une recette : ce qu'on a déjà, ce qui périme bientôt, variété, pas cuisinée récemment
 function noteRecette(r, D, choisies, reserve) {
   const b = simulerRepas([r.id], D, reserve).bilans.get(r.id);
-  let note = b.total ? (b.ok / b.total) * 2 : 0;
+  let note = b.total ? (b.ok / b.total) * 1.2 : 0;
   for (const e of b.etats) {
     const j = e.p && joursAvant(e.p.peremption);
     if (e.etat !== "manque" && j !== null && j <= 5) note += 0.6;
   }
-  if (r.derniere_fois && (Date.now() - new Date(r.derniere_fois)) / 864e5 < 10) note -= 1;
+  const jours = r.derniere_fois ? (Date.now() - new Date(r.derniere_fois)) / 864e5 : Infinity;
+  if (jours < 10) note -= 2; else if (jours < 21) note -= 1.2;
+  // Déjà proposée dans les dernières semaines : on la laisse reposer
+  const recents = (S.drives || []).filter((d) => d.id !== D.driveId && (Date.now() - new Date(d.cree_le)) / 864e5 < 28).slice(0, 4);
+  const k = recents.findIndex((d) => (d.recettes || []).includes(r.id));
+  if (k >= 0) note -= [1.5, 1, 0.6, 0.3][k];
+  else if (!r.nb_fois) note += 0.3; // jamais proposée ni cuisinée : on la met en avant
   const prot = (r.tags || []).find((t) => PROTEINES.includes(t));
   if (prot) note -= 0.35 * choisies.filter((c) => (c.tags || []).includes(prot)).length;
   note += (D.alea?.[r.id] ?? 0);
@@ -448,7 +458,7 @@ function lancerSelection(fd) {
   // Garde les aliments refusés pour la prochaine fois, sur les deux téléphones
   const liste = D.params.refuses.split(",").map((x) => x.trim()).filter(Boolean);
   if (liste.join(",") !== (S.foyer.aliments_refuses || []).join(",")) S.store.updateFoyer({ aliments_refuses: liste }).then((f) => (S.foyer = f)).catch(() => {});
-  D.alea = Object.fromEntries(S.recettes.map((r) => [r.id, Math.random() * 0.5]));
+  D.alea = Object.fromEntries(S.recettes.map((r) => [r.id, Math.random() * 1.5]));
   D.selection = []; D.vus = []; D.decoches = []; D.forces = [];
   CACHE.clear();
   const ids = [], total = D.params.repas + D.params.gamelles;
